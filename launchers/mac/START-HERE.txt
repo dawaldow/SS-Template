@@ -1,0 +1,31 @@
+SMARTSHEET EXPORT FOR MAC - {version}
+
+It downloads the schedule of your Smartsheet project and makes a Word and an Excel file from it.
+You don't need Python.
+
+THE FIRST TIME
+1. Double-click the zip to extract it. Move the SmartsheetExport folder to where you want to keep it.
+2. Double-click settings.command. TextEdit opens. Replace everything after each = sign:
+   SMARTSHEET_TOKEN     In Smartsheet: your profile icon > Personal Settings > API Access > Generate new access token.
+   SMARTSHEET_ASSET_ID  Open your project in Smartsheet, open the menu next to its name and choose Properties.
+                        Copy the Asset ID. It belongs to the whole project, so don't use the ID of a sheet.
+   Save, and close TextEdit.
+
+If your Mac refuses to open these files because it can't check who made them, ask the person who gave you
+the zip, or IT, how your company wants you to approve them.
+
+EVERY TIME
+Double-click run-export.command. When it says Done, your files are in the output folder.
+If something is wrong, the window stays open so that you can read why.
+
+SEVERAL PROJECTS
+Put a comma between their Asset IDs, but not after the last one. Each project gets its own Word and Excel file:
+   SMARTSHEET_ASSET_ID=1111111111111111, 2222222222222222
+To change your projects or your token later, double-click settings.command again.
+
+YOUR SCHEDULE
+Each project needs exactly one sheet with the name Project Schedule. It can be inside a folder.
+
+YOUR TOKEN IS LIKE A PASSWORD
+It is saved in the file .env in this folder, which Finder doesn't show. Never send a copy of this folder to anyone.
+Colleagues should download their own zip and use their own token.

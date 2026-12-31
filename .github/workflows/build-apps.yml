@@ -1,0 +1,65 @@
+name: Build Windows and Mac apps
+
+# Runs when a version tag such as v1.1 is pushed, or by hand with "Run workflow" on the Actions page.
+# From a tag, the zips go into a DRAFT release. PMs see nothing until you open the draft and press Publish.
+# By hand, the zips are only attached to the run's own page, for 14 days. Use that to try a build.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.computer }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            computer: windows-latest
+          - name: mac
+            computer: macos-latest
+          - name: mac-intel
+            computer: macos-26-intel
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install the packages
+        run: python -m pip install -r requirements.txt
+      - name: Run the tests
+        run: python -m unittest discover -s tests
+      - name: Build the app, check that it starts, and zip it
+        run: python build_app.py --install
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ss_export-${{ matrix.name }}
+          path: dist/ss_export-${{ matrix.name }}.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Put the zips in a draft release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: apps
+          merge-multiple: true
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" apps/*.zip
+          --repo "$GITHUB_REPOSITORY" --verify-tag --draft
+          --title "Smartsheet Export $GITHUB_REF_NAME" --generate-notes

@@ -1,0 +1,28 @@
+SMARTSHEET EXPORT FOR WINDOWS - {version}
+
+It downloads the schedule of your Smartsheet project and makes a Word and an Excel file from it.
+You don't need Python.
+
+THE FIRST TIME
+1. Extract the zip: right-click it and choose Extract All. Move the SmartsheetExport folder to where you want to keep it.
+2. Double-click settings.bat. Notepad opens. Replace everything after each = sign:
+   SMARTSHEET_TOKEN     In Smartsheet: your profile icon > Personal Settings > API Access > Generate new access token.
+   SMARTSHEET_ASSET_ID  Open your project in Smartsheet, open the menu next to its name and choose Properties.
+                        Copy the Asset ID. It belongs to the whole project, so don't use the ID of a sheet.
+   Save, and close Notepad.
+
+EVERY TIME
+Double-click run-export.bat. When it says Done, your files are in the output folder.
+If something is wrong, the window stays open so that you can read why.
+
+SEVERAL PROJECTS
+Put a comma between their Asset IDs, but not after the last one. Each project gets its own Word and Excel file:
+   SMARTSHEET_ASSET_ID=1111111111111111, 2222222222222222
+To change your projects or your token later, double-click settings.bat again.
+
+YOUR SCHEDULE
+Each project needs exactly one sheet with the name Project Schedule. It can be inside a folder.
+
+YOUR TOKEN IS LIKE A PASSWORD
+It is saved in the file .env in this folder. Never send that file, or a copy of this folder, to anyone.
+Colleagues should download their own zip and use their own token.

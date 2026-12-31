@@ -18,7 +18,8 @@ For each workspace, the exporter finds **Project Schedule** directly in the
 workspace or in its nested folders. Matching is case-insensitive and ignores
 surrounding spaces. Exactly one distinct matching sheet is required. A missing,
 duplicate, or inaccessible schedule/folder fails that project rather than
-selecting the first match or treating incomplete discovery as successful.
+selecting the first match or treating incomplete discovery as successful. The
+error message names the sheets that were found.
 
 IDs are comma-separated positive numbers. Spaces around IDs are ignored;
 repeated IDs are skipped with a notice, preserving the first occurrence's order.
@@ -65,62 +66,40 @@ row processing, calculations, workbook tabs, and Word sections are unchanged.
 
 Files are saved in the `output` folder beside the script or executable:
 
-- `{sheet_name}_project_data_YYMMDD.xlsx` (the local export date)
-- `{sheet_name}_project_summary.docx`
+- `{sheet_name}_project_data_YYMMDD.xlsx`
+- `{sheet_name}_project_summary_YYMMDD.docx`
 
 Characters Windows forbids in filenames are replaced with underscores, and trailing
 spaces and periods are removed from the filename prefix. The project title inside
-the exports is unchanged. Same-day data exports and the project summary overwrite
-their previous versions; data exports from earlier dates remain available.
+the exports is unchanged. `YYMMDD` is the local export date: a second export on the same
+day replaces the first, and exports from earlier dates remain available.
 
-## Standalone asset-name test
+## Windows and Mac apps
 
-`PortfolioNameTest/asset_name.py` reads only the `.env` beside that script,
-not the exporter's `.env` or operating-system overrides. Configure
-`SMARTSHEET_TOKEN` and one numeric `SMARTSHEET_ASSET_ID` in that file.
+PyInstaller only builds for the system it runs on, so GitHub builds the apps: one for Windows, one for Macs with
+an Apple chip and one for Intel Macs. Pushing a version tag such as `v1.1` starts the build
+(`.github/workflows/build-apps.yml`) and puts three zips in a draft release. Nobody sees them until the draft is
+published.
 
-From the repository folder, run:
-
-```powershell
-python PortfolioNameTest/asset_name.py
-```
-
-The lookup detects sheets, folders, workspaces, reports, and dashboards and
-prints the API name, asset type, ID, link, and source field as JSON. `--expect`
-is optional for standalone diagnostics and returns exit code 1 on a mismatch;
-the exporter never requires it. For another project, change the asset ID.
-Once the type is known, `--asset-type workspace` avoids probing other endpoints.
-
-The configured test asset was verified as a workspace whose `name` is
-`Cx - Case Management (PR00000567)`. This is distinct from a sheet's Row 1
-Task Name. The exporter now resolves workspace names and schedules itself;
-it does not depend on the standalone test script.
-
-TLS verification is enabled by default. For a trusted enterprise certificate,
-set `REQUESTS_CA_BUNDLE` to its CA bundle. `--insecure` disables verification
-for troubleshooting only; the live test required it because the local
-certificate chain was not trusted.
-
-Run the isolated tests without a token or API access:
-
-```powershell
-python -m unittest PortfolioNameTest.test_asset_name
-```
-
-## Compilation: This python script was compiled (modules are case sensitive) using the command line below.
+To build only for the computer you are on:
 
 ```bash
-python -m PyInstaller --onefile ss_export.py
+python build_app.py --install
 ```
 
-Replace the bundled `ss_export.exe` with the rebuilt executable from `dist`.
+The zip is written to `dist`. It holds the app, everything in `launchers/windows` or `launchers/mac`, and the
+example settings file. In the zip, `settings` opens the settings file and `run-export` starts the export.
 
-## Validation
+The setup guide links to `ss_export.exe` in this repository. As long as it does, replace that file with the one
+from the Windows zip after each release.
 
-With the dependencies from `requirements.txt` installed, run:
+## Tests
 
-```powershell
-python -m unittest test_ss_export
+With the packages from `requirements.txt` installed, run:
+
+```bash
+python -m unittest discover -s tests
 ```
 
-Tests use mocked API data and temporary outputs; no token or live API access is needed.
+They use made-up data and never contact Smartsheet. GitHub also runs them on Windows and on both kinds of Mac
+before it builds the apps.

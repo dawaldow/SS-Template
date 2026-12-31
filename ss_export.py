@@ -312,47 +312,87 @@ def download_sheet(sheet_id: str, token: str) -> dict:
 
 
 def download_project(asset_id: str, token: str) -> tuple[str, str, dict]:
-    def download_container(endpoint: str) -> dict:
+    def download_object(endpoint: str, params: Optional[dict] = None) -> dict:  # noqa: UP045
         response = requests.get(
             f"https://api.smartsheet.com/2.0/{endpoint}",
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            params=params,
             timeout=120,
             verify=False,
         )
         response.raise_for_status()
-        container = response.json()
-        if not isinstance(container, dict):
+        result = response.json()
+        if not isinstance(result, dict):
             raise ValueError("Smartsheet response must be a workspace or folder object.")
-        return container
+        return result
 
-    workspace = download_container(f"workspaces/{asset_id}")
+    def list_children(container: str, kind: str) -> list[dict]:
+        """
+        List the "sheets" or "folders" directly inside a workspace or folder.
+
+        Smartsheet returns them in pages. Each page except the last has a
+        "lastKey", which asks for the next one.
+        """
+        children: list[dict] = []
+        params = {"childrenResourceTypes": kind}
+        while True:
+            page = download_object(f"{container}/children", params)
+            entries = page.get("data")
+            if not isinstance(entries, list):
+                raise ValueError(f"Smartsheet {kind} must be a list.")
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get("id"), int):
+                    raise ValueError(f"Smartsheet {kind} entry must have a numeric ID.")
+            children.extend(entries)
+            last_key = page.get("lastKey")
+            if not last_key:
+                return children
+            if last_key == params.get("lastKey"):
+                raise ValueError(f"Smartsheet kept returning the same page of {kind}.")
+            params = {**params, "lastKey": last_key}
+
+    workspace = download_object(f"workspaces/{asset_id}/metadata")
     name = workspace.get("name")
     if str(workspace.get("id")) != asset_id or not isinstance(name, str) or not name.strip():
         raise ValueError("Workspace response must contain the requested ID and a non-empty name.")
-    matches = set()
+
+    # Every sheet in the workspace and its nested folders: {ID: name with its folders}.
+    sheets: dict[str, str] = {}
+    matches: dict[str, str] = {}
     visited = set()
-    pending = [workspace]
+    pending = [(f"workspaces/{asset_id}", "")]
     while pending:
-        container = pending.pop()
-        for collection in ("sheets", "folders"):
-            entries = container.get(collection, [])
-            if not isinstance(entries, list):
-                raise ValueError(f"Smartsheet {collection} must be a list.")
-            for entry in entries:
-                if not isinstance(entry, dict) or not isinstance(entry.get("id"), int):
-                    raise ValueError(f"Smartsheet {collection} entry must have a numeric ID.")
-                if collection == "sheets":
-                    if clean_value(entry.get("name")).casefold() == "project schedule":
-                        matches.add(str(entry["id"]))
-                elif entry["id"] not in visited:
-                    visited.add(entry["id"])
-                    pending.append(download_container(f"folders/{entry['id']}"))
-    if len(matches) != 1:
+        container, location = pending.pop()
+        for sheet in list_children(container, "sheets"):
+            title = clean_value(sheet.get("name"))
+            sheets[str(sheet["id"])] = f"{location}{title}"
+            if title.casefold() == "project schedule":
+                matches[str(sheet["id"])] = f"{location}{title}"
+        for folder in list_children(container, "folders"):
+            if folder["id"] not in visited:
+                visited.add(folder["id"])
+                pending.append(
+                    (f"folders/{folder['id']}", f"{location}{clean_value(folder.get('name'))} / ")
+                )
+
+    if not sheets:
         raise ValueError(
-            f"Workspace {name!r} must contain exactly one Project Schedule sheet; "
-            f"found {len(matches)}."
+            f"No sheets were found in workspace {name!r}. "
+            "Check that the owner of this token can open the project in Smartsheet."
         )
-    sheet_id = matches.pop()
+    if not matches:
+        shown = sorted(sheets.values())
+        more = f"; and {len(shown) - 15} more" if len(shown) > 15 else ""
+        raise ValueError(
+            f"No sheet is named Project Schedule in workspace {name!r}. "
+            f"Rename the schedule, or use another project. Sheets found: {'; '.join(shown[:15])}{more}"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f"More than one sheet is named Project Schedule in workspace {name!r}. "
+            f"Keep that name for only one of them: {'; '.join(sorted(matches.values()))}"
+        )
+    sheet_id = next(iter(matches))
     return sheet_id, name, download_sheet(sheet_id, token)
 
 

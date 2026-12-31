@@ -1,0 +1,22 @@
+# Your token and other settings. Never share these.
+.env
+.env.*
+*.env
+!.env.example
+
+# Exports and error logs
+output/
+
+# Built apps. PMs get them from Releases.
+build/
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Mac and Windows
+.DS_Store
+Thumbs.db
