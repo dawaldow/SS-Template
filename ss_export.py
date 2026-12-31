@@ -69,6 +69,17 @@ SUMMARY_SECTION_LIMIT: Optional[int] = 50  # noqa: UP045
 # Workbook table names cannot contain spaces.
 EXCEL_TABLE_STYLE = "TableStyleMedium2"
 
+# The summary counts are only right if the sheet has columns with exactly these names.
+COUNTED_COLUMNS = (
+    "End Date",
+    "% Complete",
+    "% Expected",
+    "At Risk",
+    "Assigned To",
+    "Is Parent Row",
+    "Is Phase Row",
+)
+
 
 # ==========================================================
 # GENERAL HELPERS
@@ -277,27 +288,52 @@ class ExportFailure:
     asset_id: str = ""
 
 
-def parse_asset_ids(value: Optional[str]) -> list[str]:
-    if not value or not value.strip():
-        raise ValueError("SMARTSHEET_ASSET_ID is not configured.")
+def is_filled_in(value: str) -> bool:
+    """
+    An empty setting and the untouched text from .env.example both count as not filled in.
+    """
+    return bool(value.strip()) and not value.strip().upper().startswith("SMARTSHEET ")
 
-    asset_ids = []
+
+def parse_ids(variable_name: str, value: str) -> list[str]:
+    ids = []
     seen = set()
     for position, entry in enumerate(value.split(","), start=1):
         entry = entry.strip()
         if not entry or not entry.isascii() or not entry.isdecimal():
-            raise ValueError(
-                f"SMARTSHEET_ASSET_ID entry {position} must be a non-empty numeric ID."
-            )
-        asset_id = entry.lstrip("0")
-        if not asset_id:
-            raise ValueError(f"SMARTSHEET_ASSET_ID entry {position} must be positive.")
-        if asset_id in seen:
-            print(f"Skipping repeated asset ID: {asset_id}")
+            raise ValueError(f"{variable_name} entry {position} must be a non-empty numeric ID.")
+        item_id = entry.lstrip("0")
+        if not item_id:
+            raise ValueError(f"{variable_name} entry {position} must be positive.")
+        if item_id in seen:
+            print(f"Skipping repeated ID in {variable_name}: {item_id}")
             continue
-        seen.add(asset_id)
-        asset_ids.append(asset_id)
-    return asset_ids
+        seen.add(item_id)
+        ids.append(item_id)
+    return ids
+
+
+def read_ids(asset_value: str, sheet_value: str) -> tuple[list[str], list[str]]:
+    """
+    Read SMARTSHEET_ASSET_ID and SMARTSHEET_SHEET_ID. One of them is enough.
+
+    With both, the asset IDs come first: they decide which projects are exported. The sheet IDs
+    only settle which sheet to use in a project without exactly one Project Schedule, so a
+    mistake in them doesn't stop the export.
+    """
+    if not is_filled_in(asset_value):
+        if not is_filled_in(sheet_value):
+            raise ValueError("Neither SMARTSHEET_ASSET_ID nor SMARTSHEET_SHEET_ID is configured.")
+        return [], parse_ids("SMARTSHEET_SHEET_ID", sheet_value)
+
+    asset_ids = parse_ids("SMARTSHEET_ASSET_ID", asset_value)
+    if not is_filled_in(sheet_value):
+        return asset_ids, []
+    try:
+        return asset_ids, parse_ids("SMARTSHEET_SHEET_ID", sheet_value)
+    except ValueError as error:
+        print(f"SMARTSHEET_SHEET_ID is not used: {error}")
+        return asset_ids, []
 
 
 def download_sheet(sheet_id: str, token: str) -> dict:
@@ -311,7 +347,24 @@ def download_sheet(sheet_id: str, token: str) -> dict:
     return data
 
 
-def download_project(asset_id: str, token: str) -> tuple[str, str, dict]:
+def is_schedule(title: str) -> bool:
+    return title.casefold() == "project schedule"
+
+
+def shorten(items: list[str], separator: str, limit: int = 15) -> str:
+    """
+    Join the first items and say how many more there are.
+    """
+    more = f"{separator}and {len(items) - limit} more" if len(items) > limit else ""
+    return separator.join(items[:limit]) + more
+
+
+def find_sheets(asset_id: str, token: str) -> tuple[str, dict[str, str], dict[str, str]]:
+    """
+    Return the project's name, all its sheets, and those of them named Project Schedule.
+
+    Both groups of sheets are {ID: name with its folders}.
+    """
     def download_object(endpoint: str, params: Optional[dict] = None) -> dict:  # noqa: UP045
         response = requests.get(
             f"https://api.smartsheet.com/2.0/{endpoint}",
@@ -356,9 +409,9 @@ def download_project(asset_id: str, token: str) -> tuple[str, str, dict]:
     if str(workspace.get("id")) != asset_id or not isinstance(name, str) or not name.strip():
         raise ValueError("Workspace response must contain the requested ID and a non-empty name.")
 
-    # Every sheet in the workspace and its nested folders: {ID: name with its folders}.
+    # Look in the workspace and in all its nested folders.
     sheets: dict[str, str] = {}
-    matches: dict[str, str] = {}
+    schedules: dict[str, str] = {}
     visited = set()
     pending = [(f"workspaces/{asset_id}", "")]
     while pending:
@@ -366,8 +419,8 @@ def download_project(asset_id: str, token: str) -> tuple[str, str, dict]:
         for sheet in list_children(container, "sheets"):
             title = clean_value(sheet.get("name"))
             sheets[str(sheet["id"])] = f"{location}{title}"
-            if title.casefold() == "project schedule":
-                matches[str(sheet["id"])] = f"{location}{title}"
+            if is_schedule(title):
+                schedules[str(sheet["id"])] = f"{location}{title}"
         for folder in list_children(container, "folders"):
             if folder["id"] not in visited:
                 visited.add(folder["id"])
@@ -380,20 +433,103 @@ def download_project(asset_id: str, token: str) -> tuple[str, str, dict]:
             f"No sheets were found in workspace {name!r}. "
             "Check that the owner of this token can open the project in Smartsheet."
         )
-    if not matches:
-        shown = sorted(sheets.values())
-        more = f"; and {len(shown) - 15} more" if len(shown) > 15 else ""
+    return name, sheets, schedules
+
+
+def can_ask() -> bool:
+    """
+    Only ask when somebody can see the question and answer it, not in a scheduled run.
+    """
+    return all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout))
+
+
+def choose_sheets(
+    project_name: str, sheets: dict[str, str], schedules: dict[str, str], sheet_ids: list[str],
+) -> tuple[list[str], bool]:
+    """
+    Decide which sheets of a project to export, and say whether the user was asked.
+
+    A single sheet named Project Schedule is used without asking. Otherwise the sheet IDs from
+    the settings decide, if they belong to this project. Otherwise the user picks.
+    """
+    if len(schedules) == 1:
+        return list(schedules), False
+    configured = [sheet_id for sheet_id in sheet_ids if sheet_id in sheets]
+    if configured:
+        return configured, False
+
+    if schedules:
+        problem = f"More than one sheet is named Project Schedule in workspace {project_name!r}."
+        advice = "Keep that name for only one of them"
+    else:
+        problem = f"No sheet is named Project Schedule in workspace {project_name!r}."
+        advice = "Rename the schedule"
+    if sheet_ids:
+        problem += " SMARTSHEET_SHEET_ID has no sheet from this project."
+    options = sorted(
+        (schedules or sheets).items(), key=lambda option: (option[1].casefold(), option[0])
+    )
+    if not can_ask():
+        found = [f"{label} (ID {sheet_id})" for sheet_id, label in options]
         raise ValueError(
-            f"No sheet is named Project Schedule in workspace {name!r}. "
-            f"Rename the schedule, or use another project. Sheets found: {'; '.join(shown[:15])}{more}"
+            f"{problem} {advice}, or set SMARTSHEET_SHEET_ID to the ID of the sheet to export. "
+            f"Sheets found: {shorten(found, '; ')}"
         )
-    if len(matches) > 1:
-        raise ValueError(
-            f"More than one sheet is named Project Schedule in workspace {name!r}. "
-            f"Keep that name for only one of them: {'; '.join(sorted(matches.values()))}"
-        )
-    sheet_id = next(iter(matches))
-    return sheet_id, name, download_sheet(sheet_id, token)
+
+    print()
+    print(problem)
+    print("These sheets were found:")
+    labels = [label for _, label in options]
+    for number, (sheet_id, label) in enumerate(options, start=1):
+        print(f"{number:>4}. {label}" + (f" (ID {sheet_id})" if labels.count(label) > 1 else ""))
+    # Sheets with the same name would write the same files, so don't offer to export them together.
+    several = " For more than one, put commas between them." if len(sheets) > 1 and not schedules else ""
+    print(f"Type the number of the sheet to export and press Enter.{several}")
+    print("To skip this project, just press Enter.")
+    while True:
+        try:
+            numbers = input("Sheet number: ").replace(",", " ").split()
+        except EOFError:
+            numbers = []
+        if not numbers:
+            raise ValueError(f"{problem} No sheet was chosen, so this project was skipped.")
+        if all(entry.isascii() and entry.isdecimal() for entry in numbers) and all(
+            1 <= int(entry) <= len(options) for entry in numbers
+        ):
+            return list(dict.fromkeys(options[int(entry) - 1][0] for entry in numbers)), True
+        print(f"Please type a number from 1 to {len(options)}.")
+
+
+def get_export_name(data: dict, project_name: str) -> str:
+    """
+    Name the export of a Project Schedule after its project. Any other sheet adds its own name,
+    so that sheets from one project don't replace each other's files.
+    """
+    title = clean_value(data.get("name"))
+    if not project_name:  # Without an asset ID, the sheet itself says which workspace it is in.
+        workspace = data.get("workspace")
+        project_name = clean_value(workspace.get("name")) if isinstance(workspace, dict) else ""
+    if not project_name:
+        return title
+    return project_name if not title or is_schedule(title) else f"{project_name} - {title}"
+
+
+def show_how_to_skip_the_question(sheet_ids: list[str]) -> None:
+    """
+    Tell the user which setting makes future runs use the same sheets without asking.
+    """
+    launcher = "settings.bat" if os.name == "nt" else "settings.command"
+    has_launcher = (SCRIPT_FOLDER / launcher).is_file()
+    print()
+    print("=" * 70)
+    print("TO SKIP THE QUESTION NEXT TIME")
+    print("=" * 70)
+    print(f"1. Double-click {launcher}." if has_launcher else f"1. Open {ENV_FILE}")
+    print("2. Add this line. If there already is a SMARTSHEET_SHEET_ID line, replace it:")
+    print()
+    print(f"SMARTSHEET_SHEET_ID={','.join(sheet_ids)}")
+    print()
+    print("3. Leave SMARTSHEET_ASSET_ID as it is, and save.")
 
 
 def prepare_sheet(
@@ -409,6 +545,12 @@ def prepare_sheet(
             raise ValueError("Smartsheet column is missing a numeric ID.")
         if "title" in column and not isinstance(column["title"], str):
             raise ValueError("Smartsheet column title must be text.")
+    titles = [column.get("title", "") for column in columns]
+    if "Task Name" not in titles:
+        raise ValueError(
+            f"{project_name!r} has no column named Task Name, so there is nothing to export. "
+            f"Its columns: {shorten(titles, ', ')}"
+        )
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("cells"), list):
             raise ValueError("Smartsheet row must contain a cells list.")
@@ -493,7 +635,7 @@ def finish_batch(
     cancelled: int = 0,
 ) -> int:
     failed_ids = {
-        failure.asset_id or failure.sheet_id for failure in failures
+        (failure.asset_id, failure.sheet_id) for failure in failures
         if failure.asset_id or failure.sheet_id
     }
     print()
@@ -517,39 +659,69 @@ def finish_batch(
     return 1
 
 
-def run_batch(asset_ids: list[str], token: str, output_folder: Path) -> int:
+def run_batch(
+    asset_ids: list[str],
+    token: str,
+    output_folder: Path,
+    sheet_ids: Optional[list[str]] = None,  # noqa: UP045
+) -> int:
+    """
+    Export the projects in asset_ids. Without any, export the sheets in sheet_ids.
+    """
     today = date.today()  # noqa: DTZ011
+    sheet_ids = sheet_ids or []
     failures: list[ExportFailure] = []
-    sheets = []
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+    # First settle which sheets to export, so that all questions come before the downloads.
+    targets: list[tuple[str, str, str]] = []  # (asset ID, project name, sheet ID)
+    picked: list[str] = []
     for index, asset_id in enumerate(asset_ids, start=1):
         print(f"Preflight {index}/{len(asset_ids)}: workspace {asset_id}")
         try:
-            sheet_id, project_name, data = download_project(asset_id, token)
+            project_name, found, schedules = find_sheets(asset_id, token)
+            chosen, asked = choose_sheets(project_name, found, schedules, sheet_ids)
         except (requests.exceptions.RequestException, ValueError) as error:
             failures.append(
                 ExportFailure("", "", "download", str(error).replace(token, "[redacted]"), asset_id)
             )
             continue
+        targets.extend((asset_id, project_name, sheet_id) for sheet_id in chosen)
+        if asked:
+            picked.extend(chosen)
+    if not asset_ids:
+        targets = [("", "", sheet_id) for sheet_id in sheet_ids]
+    attempted = len(targets) + len(failures)
+
+    sheets = []
+    for index, (asset_id, project_name, sheet_id) in enumerate(targets, start=1):
+        print(f"Downloading sheet {index}/{len(targets)}: {sheet_id}")
         try:
-            sheet = prepare_sheet(sheet_id, data, output_folder, today, project_name, asset_id)
+            data = download_sheet(sheet_id, token)
+        except (requests.exceptions.RequestException, ValueError) as error:
+            message = str(error).replace(token, "[redacted]")
+            failures.append(ExportFailure(sheet_id, project_name, "download", message, asset_id))
+            continue
+        export_name = get_export_name(data, project_name)
+        try:
+            sheet = prepare_sheet(sheet_id, data, output_folder, today, export_name, asset_id)
         except ValueError as error:
-            failures.append(ExportFailure(sheet_id, project_name, "preflight", str(error), asset_id))
+            failures.append(ExportFailure(sheet_id, export_name, "preflight", str(error), asset_id))
             continue
         sheets.append(sheet)
 
     collisions = find_collisions(sheets)
     if collisions:
         failures.extend(collisions)
-        return finish_batch(failures, output_folder, len(asset_ids), 0, len(sheets))
+        return finish_batch(failures, output_folder, attempted, 0, len(sheets))
 
     try:
         output_folder.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         failures.append(ExportFailure("", "", "output", str(error)))
-        return finish_batch(failures, output_folder, len(asset_ids), 0, len(sheets))
+        return finish_batch(failures, output_folder, attempted, 0, len(sheets))
 
-    succeeded = 0
+    succeeded = []
     for sheet in sheets:
         print(f"Exporting sheet {sheet.sheet_id}: {sheet.name}")
         try:
@@ -567,12 +739,16 @@ def run_batch(asset_ids: list[str], token: str, output_folder: Path) -> int:
                 )
             )
             continue
-        succeeded += 1
-    return finish_batch(failures, output_folder, len(asset_ids), succeeded)
+        succeeded.append(sheet.sheet_id)
+    result = finish_batch(failures, output_folder, attempted, len(succeeded))
+    remember = [sheet_id for sheet_id in picked if sheet_id in succeeded]
+    if remember:
+        show_how_to_skip_the_question(sheet_ids + remember)
+    return result
 
 
 def main() -> int:
-    variables = ("SMARTSHEET_TOKEN", "SMARTSHEET_ASSET_ID")
+    variables = ("SMARTSHEET_TOKEN", "SMARTSHEET_ASSET_ID", "SMARTSHEET_SHEET_ID")
     existing_environment = {name: os.environ.get(name) for name in variables}
     try:
         env_file_values = dotenv_values(ENV_FILE) if ENV_FILE.exists() else {}
@@ -580,19 +756,25 @@ def main() -> int:
         token = os.getenv("SMARTSHEET_TOKEN")
         if not token or not token.strip():
             raise ValueError("SMARTSHEET_TOKEN is not configured.")
-        asset_ids = parse_asset_ids(os.getenv("SMARTSHEET_ASSET_ID"))
+        asset_ids, sheet_ids = read_ids(
+            os.getenv("SMARTSHEET_ASSET_ID", ""), os.getenv("SMARTSHEET_SHEET_ID", "")
+        )
     except (ValueError, OSError) as error:
         print(f"Configure SMARTSHEET_TOKEN and SMARTSHEET_ASSET_ID in {ENV_FILE}")
         print("Example: SMARTSHEET_ASSET_ID=1111111111111111,2222222222222222")
         return finish_batch(
             [ExportFailure("", "", "configuration", str(error))], OUTPUT_FOLDER, 0, 0
         )
-    for name in variables:
-        print(
-            f"{name} loaded from: "
-            f"{get_configuration_source(name, existing_environment, env_file_values)}"
-        )
-    return run_batch(asset_ids, token, OUTPUT_FOLDER)
+    for name, used in zip(variables, (True, asset_ids, sheet_ids)):
+        if used:
+            print(
+                f"{name} loaded from: "
+                f"{get_configuration_source(name, existing_environment, env_file_values)}"
+            )
+    if asset_ids and sheet_ids:
+        print("Both IDs are set, so SMARTSHEET_ASSET_ID comes first.")
+        print("SMARTSHEET_SHEET_ID is only used if a project has no sheet named Project Schedule, or several.")
+    return run_batch(asset_ids, token, OUTPUT_FOLDER, sheet_ids)
 
 
 def export_sheet(sheet: PreparedSheet, today: date) -> None:
@@ -607,6 +789,14 @@ def export_sheet(sheet: PreparedSheet, today: date) -> None:
 
     print(f"Sheet Name : {sheet_name}")
     print(f"Rows       : {len(data.get('rows', []))}")
+
+    absent = [title for title in COUNTED_COLUMNS if title not in column_map.values()]
+    column_note = (
+        f"Note: this sheet has no column named {', '.join(absent)}. "
+        "Counts that depend on these columns are not reliable."
+        if absent
+        else ""
+    )
 
     tasks: list[dict] = []
     parent_rows: list[dict] = []
@@ -1327,6 +1517,9 @@ def export_sheet(sheet: PreparedSheet, today: date) -> None:
 
         document.add_paragraph(executive_text)
 
+        if column_note:
+            document.add_paragraph(column_note)
+
         document.add_paragraph(
             "Calculated risk levels use the following rules: "
             "50 points for overdue work, 30 points when the Smartsheet "
@@ -1836,6 +2029,16 @@ def export_sheet(sheet: PreparedSheet, today: date) -> None:
             wrap_text=True,
         )
 
+        if column_note:
+            note_cell = worksheet.cell(row=executive_row + 5, column=1, value=column_note)
+            note_cell.alignment = Alignment(vertical="top", wrap_text=True)
+            worksheet.merge_cells(
+                start_row=executive_row + 5,
+                start_column=1,
+                end_row=executive_row + 7,
+                end_column=4,
+            )
+
         worksheet.column_dimensions["A"].width = 36
         worksheet.column_dimensions["B"].width = 18
         worksheet.column_dimensions["C"].width = 18
@@ -1954,6 +2157,9 @@ def export_sheet(sheet: PreparedSheet, today: date) -> None:
     print(f"Due Within 30 Days: {len(coming_due_30_days)}")
     print(f"Behind Schedule   : {len(behind_schedule_tasks)}")
     print(f"Unassigned        : {len(unassigned_tasks)}")
+    if column_note:
+        print()
+        print(column_note)
 
     print()
     print(f"Word Knowledge File : {DOCX_FILE}")
@@ -1966,4 +2172,7 @@ def export_sheet(sheet: PreparedSheet, today: date) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit("\nStopped.")

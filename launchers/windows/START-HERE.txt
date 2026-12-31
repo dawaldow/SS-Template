@@ -9,6 +9,7 @@ THE FIRST TIME
    SMARTSHEET_TOKEN     In Smartsheet: your profile icon > Personal Settings > API Access > Generate new access token.
    SMARTSHEET_ASSET_ID  Open your project in Smartsheet, open the menu next to its name and choose Properties.
                         Copy the Asset ID. It belongs to the whole project, so don't use the ID of a sheet.
+   SMARTSHEET_SHEET_ID  Leave this one empty. The export tells you if you need it.
    Save, and close Notepad.
 
 EVERY TIME
@@ -21,7 +22,16 @@ Put a comma between their Asset IDs, but not after the last one. Each project ge
 To change your projects or your token later, double-click settings.bat again.
 
 YOUR SCHEDULE
-Each project needs exactly one sheet with the name Project Schedule. It can be inside a folder.
+The export looks for a sheet named Project Schedule in your project, also inside folders. If there isn't one, or if
+there are several, it lists the sheets and asks which one you want: type its number and press Enter. At the end it
+shows the line to put in your settings, so that it doesn't ask again.
+A sheet with another name needs the same column names as a Project Schedule, such as Task Name, Start Date and
+End Date. The export tells you if an important one is missing.
+
+ONE SHEET, WITHOUT ITS PROJECT
+If you can open a sheet but not the whole project, leave SMARTSHEET_ASSET_ID empty and fill in SMARTSHEET_SHEET_ID.
+To find it, open the sheet in Smartsheet, open the menu next to its name, choose Sheet properties (or File >
+Properties) and copy the Sheet ID. If both are filled in, the Asset ID comes first.
 
 YOUR TOKEN IS LIKE A PASSWORD
 It is saved in the file .env in this folder. Never send that file, or a copy of this folder, to anyone.
