@@ -1,8 +1,9 @@
-name: Build Windows and Mac apps
+name: Build the Windows app
 
 # Runs when a version tag such as v1.1 is pushed, or by hand with "Run workflow" on the Actions page.
-# From a tag, the zips go into a DRAFT release. PMs see nothing until you open the draft and press Publish.
-# By hand, the zips are only attached to the run's own page, for 14 days. Use that to try a build.
+# From a tag, the zip goes into a DRAFT release. PMs see nothing until you open the draft and press Publish.
+# By hand, the zip is only attached to the run's own page, for 14 days. Use that to try a build.
+# Releases have no Mac app: macOS blocks downloaded apps that aren't signed and notarized by Apple.
 
 on:
   push:
@@ -14,18 +15,8 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.computer }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows
-            computer: windows-latest
-          - name: mac
-            computer: macos-latest
-          - name: mac-intel
-            computer: macos-26-intel
+    name: windows
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -39,13 +30,13 @@ jobs:
         run: python build_app.py --install
       - uses: actions/upload-artifact@v7
         with:
-          name: ss_export-${{ matrix.name }}
-          path: dist/ss_export-${{ matrix.name }}.zip
+          name: ss_export-windows
+          path: dist/ss_export-windows.zip
           if-no-files-found: error
           retention-days: 14
 
   release:
-    name: Put the zips in a draft release
+    name: Put the zip in a draft release
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest

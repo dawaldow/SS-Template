@@ -106,14 +106,13 @@ spaces and periods are removed from the filename prefix. The project title insid
 the exports is unchanged. `YYMMDD` is the local export date: a second export on the same
 day replaces the first, and exports from earlier dates remain available.
 
-## Windows and Mac apps
+## The Windows app
 
-PyInstaller only builds for the system it runs on, so GitHub builds the apps: one for Windows, one for Macs with
-an Apple chip and one for Intel Macs. Pushing a version tag such as `v1.1` starts the build
-(`.github/workflows/build-apps.yml`) and puts three zips in a draft release. Nobody sees them until the draft is
-published.
+Releases are for Windows only. Pushing a version tag such as `v1.1` has GitHub build the app
+(`.github/workflows/build-apps.yml`) and put `ss_export-windows.zip` in a draft release. Nobody sees it until the
+draft is published.
 
-To build only for the computer you are on:
+To build on your own computer:
 
 ```bash
 python build_app.py --install
@@ -121,6 +120,9 @@ python build_app.py --install
 
 The zip is written to `dist`. It holds the app, everything in `launchers/windows` or `launchers/mac`, and the
 example settings file. In the zip, `settings` opens the settings file and `run-export` starts the export.
+
+On a Mac, this makes an app for that Mac only. It isn't in the releases, because macOS blocks downloaded apps that
+aren't signed and notarized by Apple.
 
 The setup guide links to `ss_export.exe` in this repository. As long as it does, replace that file with the one
 from the Windows zip after each release.
@@ -133,5 +135,4 @@ With the packages from `requirements.txt` installed, run:
 python -m unittest discover -s tests
 ```
 
-They use made-up data and never contact Smartsheet. GitHub also runs them on Windows and on both kinds of Mac
-before it builds the apps.
+They use made-up data and never contact Smartsheet. GitHub also runs them on Windows before it builds the app.

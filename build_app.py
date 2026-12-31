@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Builds ss_export for the kind of computer this runs on, checks that it starts, and zips it for PMs.
+"""Builds ss_export for the kind of computer this runs on, checks that it starts, and zips it.
 
+    py build_app.py                  on Windows: dist\\ss_export-windows.zip, the one PMs get
     python3 build_app.py             on a Mac:   dist/ss_export-mac.zip (or dist/ss_export-mac-intel.zip on an Intel Mac)
-    py build_app.py                  on Windows: dist\\ss_export-windows.zip
     python3 build_app.py --install   first install requirements.txt and PyInstaller into this Python, then build
 
-PyInstaller can't make a Windows app on a Mac, or a Mac app on Windows. To get all of them at once, push a version tag:
-GitHub then runs this file on Windows and on both kinds of Mac (see .github/workflows/build-apps.yml).
+PyInstaller can't make a Windows app on a Mac, or a Mac app on Windows. Releases are for Windows only: push a version
+tag, and GitHub runs this file on Windows (see .github/workflows/build-apps.yml). A Mac app is for the Mac that built it.
+macOS blocks downloaded copies, because the app isn't signed and notarized by Apple.
 
 Each zip holds the app, everything in launchers/windows or launchers/mac, and the example settings file.
 Needs Python 3.10 or later.
@@ -145,7 +146,8 @@ def main() -> None:
     check_it_starts(app)
     path = make_zip(name, kind, app, tag or f"test build of {time.strftime('%Y-%m-%d')}")
     print(f"\nBuilt {path.relative_to(ROOT)} ({path.stat().st_size / 1_048_576:.1f} MB). The app starts.")
-    print("Before PMs get it: extract the zip, run the export once with your own settings, and check the files it makes.")
+    print("It is for this Mac only: macOS blocks downloaded copies, because the app isn't signed and notarized by Apple." if kind == "mac" else
+          "Before PMs get it: extract the zip, run the export once with your own settings, and check the files it makes.")
 
 
 if __name__ == "__main__":
